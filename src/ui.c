@@ -115,7 +115,7 @@ static int prompt_menu_choice(int *out_choice) {
 
 static void print_menu(void) {
     printf("\n========== 学生成绩管理系统 =========="
-           "\n1.  加载数据"
+           "\n1.  加载数据（替换）"
            "\n2.  添加记录"
            "\n3.  删除记录（按学号后选课程）"
            "\n4.  修改成绩（按学号后选课程）"
@@ -127,6 +127,7 @@ static void print_menu(void) {
            "\n10. 统计分析"
            "\n11. 保存数据"
            "\n12. 排序性能测试"
+           "\n13. 从 CSV 导入并预览"
            "\n0.  退出"
            "\n======================================\n");
 }
@@ -407,6 +408,97 @@ static void save_data_ui(DList *list, const char *path) {
     printf("保存成功，文件: %s\n", path);
 }
 
+static void import_csv_ui(DList *list) {
+    char path[INPUT_BUF_SIZE];
+    ImportPreview preview;
+    int rc;
+
+    printf("=== 从 CSV 导入并预览 ===\n");
+    printf("请输入要导入的 CSV 文件路径: ");
+    if (!read_line(path, sizeof(path))) {
+        return;
+    }
+
+    if (strlen(path) == 0) {
+        printf("已取消导入。\n");
+        return;
+    }
+
+    import_preview_init(&preview);
+    rc = preview_import_file(&preview, list, path);
+
+    if (rc == STORAGE_ERR_NOT_FOUND) {
+        printf("[错误] 文件 %s 不存在。\n", path);
+        import_preview_destroy(&preview);
+        return;
+    }
+
+    if (rc == STORAGE_ERR_IO) {
+        printf("[错误] 无法读取文件 %s。\n", path);
+        import_preview_destroy(&preview);
+        return;
+    }
+
+    if (rc == STORAGE_ERR_NOMEM) {
+        printf("[错误] 内存不足，预览失败。\n");
+        import_preview_destroy(&preview);
+        return;
+    }
+
+    if (rc != STORAGE_OK) {
+        printf("[错误] 预览失败（错误码 %d）。\n", rc);
+        import_preview_destroy(&preview);
+        return;
+    }
+
+    printf("\n========== 导入预览结果 ==========\n");
+    printf("有效记录（可导入）: %zu 条\n", preview.valid_count);
+    printf("重复记录（跳过）: %zu 条\n", preview.duplicate_count);
+    printf("非法记录（跳过）: %zu 条\n", preview.invalid_count);
+    printf("==================================\n");
+
+    if (preview.valid_count == 0) {
+        printf("\n[提示] 没有可导入的有效记录。\n");
+        import_preview_destroy(&preview);
+        return;
+    }
+
+    {
+        char confirm[INPUT_BUF_SIZE];
+        size_t imported = 0;
+
+        while (1) {
+            printf("\n是否确认导入 %zu 条有效记录？(y/n): ", preview.valid_count);
+            if (!read_line(confirm, sizeof(confirm))) {
+                import_preview_destroy(&preview);
+                return;
+            }
+
+            if (strcmp(confirm, "y") == 0 || strcmp(confirm, "Y") == 0) {
+                break;
+            }
+
+            if (strcmp(confirm, "n") == 0 || strcmp(confirm, "N") == 0) {
+                printf("已取消导入。\n");
+                import_preview_destroy(&preview);
+                return;
+            }
+
+            printf("请输入 y(确认) 或 n(取消)。\n");
+        }
+
+        rc = commit_import_records(list, &preview, &imported);
+        import_preview_destroy(&preview);
+
+        if (rc != STORAGE_OK) {
+            printf("[错误] 导入失败（错误码 %d）。\n", rc);
+            return;
+        }
+
+        printf("导入完成！成功导入 %zu 条记录。\n", imported);
+    }
+}
+
 static int confirm_save_on_exit(DList *list, const char *path) {
     char buf[INPUT_BUF_SIZE];
 
@@ -496,6 +588,9 @@ void run_cli(DList *list, const char *default_file) {
                 break;
             case 12:
                 sort_benchmark_report();
+                break;
+            case 13:
+                import_csv_ui(list);
                 break;
             case 0:
                 if (confirm_save_on_exit(list, default_file)) {
