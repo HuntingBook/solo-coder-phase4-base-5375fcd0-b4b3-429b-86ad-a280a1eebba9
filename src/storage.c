@@ -184,3 +184,158 @@ int save_to_file(const DList *list, const char *path) {
 
     return STORAGE_OK;
 }
+
+void import_preview_init(ImportPreview *preview) {
+    if (preview == NULL) {
+        return;
+    }
+    memset(preview, 0, sizeof(*preview));
+}
+
+void import_preview_destroy(ImportPreview *preview) {
+    if (preview == NULL) {
+        return;
+    }
+    if (preview->valid_records != NULL) {
+        free(preview->valid_records);
+        preview->valid_records = NULL;
+    }
+    preview->valid_capacity = 0;
+    preview->valid_count = 0;
+    preview->duplicate_count = 0;
+    preview->invalid_count = 0;
+}
+
+static int preview_ensure_capacity(ImportPreview *preview) {
+    size_t new_cap;
+    StudentRecord *new_buf;
+
+    if (preview == NULL) {
+        return STORAGE_ERR_INVALID_ARG;
+    }
+
+    if (preview->valid_count < preview->valid_capacity) {
+        return STORAGE_OK;
+    }
+
+    new_cap = (preview->valid_capacity == 0) ? 16 : preview->valid_capacity * 2;
+    new_buf = (StudentRecord *)realloc(preview->valid_records, new_cap * sizeof(StudentRecord));
+    if (new_buf == NULL) {
+        return STORAGE_ERR_NOMEM;
+    }
+
+    preview->valid_records = new_buf;
+    preview->valid_capacity = new_cap;
+    return STORAGE_OK;
+}
+
+int preview_import_file(ImportPreview *preview, const DList *existing_list, const char *path) {
+    FILE *fp;
+    char line[512];
+    size_t line_no = 0;
+    int rc;
+
+    if (preview == NULL || path == NULL) {
+        return STORAGE_ERR_INVALID_ARG;
+    }
+
+    import_preview_init(preview);
+
+    fp = fopen(path, "r");
+    if (fp == NULL) {
+        if (errno == ENOENT) {
+            return STORAGE_ERR_NOT_FOUND;
+        }
+        return STORAGE_ERR_IO;
+    }
+
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        StudentRecord rec;
+        size_t len;
+        int parse_rc;
+
+        line_no++;
+        len = strlen(line);
+        if (len > 0 && line[len - 1] == '\n') {
+            line[len - 1] = '\0';
+        }
+
+        str_trim_inplace(line);
+        if (line[0] == '\0') {
+            continue;
+        }
+
+        if (line_no == 1 && strcmp(line, "student_id,name,course,score") == 0) {
+            continue;
+        }
+
+        parse_rc = parse_csv_record(line, &rec);
+        if (parse_rc != STORAGE_OK) {
+            preview->invalid_count++;
+            continue;
+        }
+
+        if (existing_list != NULL &&
+            list_find_by_id_course((DList *)existing_list, rec.student_id, rec.course) != NULL) {
+            preview->duplicate_count++;
+            continue;
+        }
+
+        {
+            size_t i;
+            int is_dup_in_import = 0;
+            for (i = 0; i < preview->valid_count; ++i) {
+                if (strcmp(preview->valid_records[i].student_id, rec.student_id) == 0 &&
+                    strcmp(preview->valid_records[i].course, rec.course) == 0) {
+                    is_dup_in_import = 1;
+                    break;
+                }
+            }
+            if (is_dup_in_import) {
+                preview->duplicate_count++;
+                continue;
+            }
+        }
+
+        rc = preview_ensure_capacity(preview);
+        if (rc != STORAGE_OK) {
+            fclose(fp);
+            import_preview_destroy(preview);
+            return rc;
+        }
+
+        preview->valid_records[preview->valid_count] = rec;
+        preview->valid_count++;
+    }
+
+    if (ferror(fp)) {
+        fclose(fp);
+        import_preview_destroy(preview);
+        return STORAGE_ERR_IO;
+    }
+
+    fclose(fp);
+    return STORAGE_OK;
+}
+
+int commit_import_records(DList *list, const ImportPreview *preview, size_t *imported_count) {
+    size_t i;
+    size_t imported = 0;
+
+    if (list == NULL || preview == NULL) {
+        return STORAGE_ERR_INVALID_ARG;
+    }
+
+    for (i = 0; i < preview->valid_count; ++i) {
+        int rc = list_append(list, &preview->valid_records[i]);
+        if (rc == LIST_OK) {
+            imported++;
+        }
+    }
+
+    if (imported_count != NULL) {
+        *imported_count = imported;
+    }
+
+    return STORAGE_OK;
+}
