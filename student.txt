@@ -1,0 +1,6 @@
+student_id,name,course,score
+2023001,张三,DataStructure,88.5
+2023001,张三,CProgramming,92
+2023002,李四,DataStructure,76
+2023003,王五,Algorithms,84.5
+2023004,赵六,OperatingSystem,69
